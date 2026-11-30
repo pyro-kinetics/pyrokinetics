@@ -16,8 +16,8 @@ class Extent:
     The extent is the width in ``theta`` holding ``fraction`` of the integral
     of ``|eigenfunction|**2``, leaving ``(1 - fraction) / 2`` in each tail.
     ``|eigenfunction|**2`` is used as it does not depend on the eigenfunction's
-    complex phase. If the output holds ``eigenfunctions_squared`` (as a
-    ``PyroScan`` loaded with ``time_mode="average"`` does), that is used.
+    complex phase. If the output already contains precomputed
+    ``eigenfunctions_squared``, the diagnostic uses it directly.
 
     ``extent`` and ``bounds`` (the ``theta`` of each tail, along ``bound``) are
     added to ``output``.
