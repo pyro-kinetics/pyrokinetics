@@ -5,6 +5,7 @@ from numpy.testing import assert_allclose
 
 from pyrokinetics import Pyro, PyroScan, template_dir
 from pyrokinetics.diagnostics.extent import Extent
+from pyrokinetics.units import ureg
 
 
 @pytest.mark.parametrize(
@@ -31,10 +32,8 @@ def test_pyro_output(gk_code, gk_file):
     assert "theta" not in bounds.dims
     assert "field" in bounds.dims
     assert "phi" in bounds.field.values
-    theta_units = getattr(output["eigenfunctions"].theta.data, "units", None)
-    if theta_units is not None:
-        assert result.data.units == theta_units
-        assert bounds.data.units == theta_units
+    assert result.pint.units == bounds.pint.units == ureg.radian
+    output.to(pyro.norms.pyrokinetics, pyro.norms.context)
 
 
 def test_pyroscan_output():
@@ -53,10 +52,8 @@ def test_pyroscan_output():
     assert "theta" not in bounds.dims
     assert "field" in bounds.dims
     assert "phi" in bounds.field.values
-    theta_units = getattr(output["eigenfunctions"].theta.data, "units", None)
-    if theta_units is not None:
-        assert result.data.units == theta_units
-        assert bounds.data.units == theta_units
+    assert result.pint.units == bounds.pint.units == ureg.radian
+    output.to(pyro_scan.base_pyro.norms.pyrokinetics)
 
 
 def test_tglf_eigenfunctions_without_fields():
@@ -75,10 +72,8 @@ def test_tglf_eigenfunctions_without_fields():
     assert "mode" in output["extent"].dims
     assert np.all(np.isfinite(output["extent"].data))
     assert np.all(output["extent"].data > 0)
-    assert_allclose(
-        output["extent"].data,
-        (output["bounds"].sel(bound="hi") - output["bounds"].sel(bound="lo")).data,
-    )
+    width = output["bounds"].sel(bound="hi") - output["bounds"].sel(bound="lo")
+    assert_allclose(output["extent"].data.magnitude, width.data.magnitude)
 
     output.data = output.data.drop_vars("eigenfunctions")
     with pytest.raises(ValueError, match="no eigenfunctions"):
@@ -94,7 +89,7 @@ def _gs2_output():
 def test_extent_independent_of_phase():
     output = _gs2_output()
     Extent(output)
-    expected = output["extent"].data
+    expected = output["extent"].data.magnitude
 
     theta = output["eigenfunctions"].theta
     phase = np.exp(3j * getattr(theta.data, "magnitude", theta.data))
@@ -102,16 +97,16 @@ def test_extent_independent_of_phase():
         phase, dims="theta"
     )
     Extent(output)
-    assert_allclose(output["extent"].data, expected)
+    assert_allclose(output["extent"].data.magnitude, expected)
 
 
 def test_extent_from_eigenfunctions_squared():
     output = _gs2_output()
     Extent(output)
-    expected = output["extent"].data
+    expected = output["extent"].data.magnitude
 
     squared = np.abs(output["eigenfunctions"]) ** 2
     output.data = output.data.drop_vars(["eigenfunctions", "extent", "bounds"])
     output.data["eigenfunctions_squared"] = squared
     Extent(output)
-    assert_allclose(output["extent"].data, expected)
+    assert_allclose(output["extent"].data.magnitude, expected)

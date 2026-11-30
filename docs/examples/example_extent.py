@@ -16,9 +16,10 @@ fig, ax = plt.subplots()
 
 np.real(pyro_scan.gk_output["phi"].isel(ky=2)).plot(ax=ax)
 
+bounds = pyro_scan.gk_output["bounds"].isel(ky=2).pint.dequantify()
 ax.axvspan(
-    pyro_scan.gk_output["bounds"].sel(bound="lo").isel(ky=2).item(),
-    pyro_scan.gk_output["bounds"].sel(bound="hi").isel(ky=2).item(),
+    bounds.sel(bound="lo").item(),
+    bounds.sel(bound="hi").item(),
     color="orange",
     alpha=0.3,
 )

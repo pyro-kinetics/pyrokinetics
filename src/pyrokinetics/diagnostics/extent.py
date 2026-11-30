@@ -68,7 +68,7 @@ class Extent:
         total_power = power.integrate("theta")
         cdf = power.cumulative_integrate("theta") / total_power
         cdf = cdf.copy(data=getattr(cdf.data, "magnitude", cdf.data))
-        theta_units = getattr(cdf.theta.data, "units", None)
+        theta_units = getattr(coordinate.data, "units", coordinate.attrs.get("units"))
         theta = xr.DataArray(
             getattr(cdf.theta.data, "magnitude", cdf.theta.data),
             dims=cdf.theta.dims,
