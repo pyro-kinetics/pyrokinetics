@@ -106,7 +106,9 @@ def _bounds(power, theta, quantiles):
     power, theta = power[valid], theta[valid]
     if theta.size < 2:
         return np.full(len(quantiles), np.nan)
-    cdf = np.concatenate(([0.0], np.cumsum(np.diff(theta) * (power[1:] + power[:-1]) / 2)))
+    cdf = np.concatenate(
+        ([0.0], np.cumsum(np.diff(theta) * (power[1:] + power[:-1]) / 2))
+    )
     if not cdf[-1] > 0:
         return np.full(len(quantiles), np.nan)
     return np.interp(quantiles, cdf / cdf[-1], theta)
