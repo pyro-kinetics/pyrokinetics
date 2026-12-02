@@ -1058,8 +1058,9 @@ class PyroScan:
             ``sample_pyro(2, ky=1)``.
         gk_output: xarray.Dataset, default None
             Scan output to slice. Defaults to ``self.gk_output.data`` if loaded,
-            and no output is attached if neither exists. A hypercube is sliced
-            along ``sample``; a gridded scan along each scanned parameter.
+            and no output is attached if neither exists. It is sliced by
+            position along the scan's axes (``sample`` for a hypercube, each
+            scanned parameter for a grid), so must hold every point of them.
 
         Returns
         -------
@@ -1093,21 +1094,73 @@ class PyroScan:
         if gk_output is None and getattr(self, "gk_output", None) is not None:
             gk_output = self.gk_output.data
         if gk_output is not None:
-            if position is not None:
-                gk_output = gk_output.isel(position)
-            elif "sample" in gk_output.dims:
-                gk_output = gk_output.isel(sample=i)
-            else:
-                gk_output = gk_output.sel(
-                    {
-                        k: getattr(v, "m", v)
-                        for k, v in parameter.items()
-                        if k in gk_output.dims
-                    },
-                    method="nearest",
-                )
+            # By position, not by value: output coordinates may be in another
+            # convention than parameter_dict
+            index = np.unravel_index(i, [self.axis_length(axis) for axis in dims])
+            gk_output = gk_output.isel(
+                {axis: j for axis, j in zip(dims, index) if axis in gk_output.dims}
+            )
             pyro.gk_output = gk_output
         return pyro
+
+    def compute_tearing_parameter(self) -> None:
+        """
+        Add ``tearing_parameter``, ``apar_even_fraction`` and (if there is phi)
+        ``phi_even_fraction`` to ``self.gk_output``, from the fields it holds.
+
+        The same ``FieldLine`` diagnostics as
+        ``load_gk_output(load_tearing_parameter=True)``, for output that is
+        already loaded, e.g. from a netCDF: nothing is read from the run
+        directories, each run's geometry being that of :meth:`sample_pyro`.
+        ``apar`` and ``phi`` are taken from the output, or from its
+        ``eigenfunctions`` if it only stores those. Linear runs only.
+        """
+        from .diagnostics.field_line import FieldLine
+
+        data = self.gk_output.data
+        fields = xr.Dataset()
+        for name in ("apar", "phi"):
+            if name in data:
+                fields[name] = data[name]
+            elif "eigenfunctions" in data and name in data["eigenfunctions"].field:
+                fields[name] = data["eigenfunctions"].sel(field=name, drop=True)
+        if "apar" not in fields:
+            raise KeyError("The scan output has neither apar nor its eigenfunction")
+        if "kx" in fields.dims:  # as load_gk_output: the kx closest to zero
+            fields = fields.isel(
+                kx=int(np.abs(fields["kx"].values).argmin()), drop=True
+            )
+
+        layout = self.output_layout()
+        rows = []
+        for i, index in enumerate(np.ndindex(*layout.shape)):
+            position = dict(zip(layout.dims, index))
+            others = {k: v for k, v in position.items() if k != "sample"}
+            if "sample" in self.joint_axes and others:
+                pyro = self.sample_pyro(position["sample"], fields, **others)
+            else:
+                pyro = self.sample_pyro(i, fields)
+            # Runs on different theta grids are NaN padded to their union.
+            # A failed run is NaN everywhere, and stays so
+            trimmed = pyro.gk_output.dropna("theta", how="all")
+            if trimmed.sizes["theta"]:
+                pyro.gk_output = trimmed
+            field_line = FieldLine(pyro)
+            row = {
+                "tearing_parameter": field_line.compute_linear_tearing_parameter(),
+                "apar_even_fraction": field_line.compute_linear_parity(),
+            }
+            if "phi" in fields:
+                row["phi_even_fraction"] = field_line.compute_linear_parity("phi")
+            rows.append(xr.Dataset(row).reset_coords(drop=True))
+
+        for name, values in xr.concat(rows, "run").items():
+            values = values.transpose("run", ...)
+            data[name] = (
+                layout.dims + values.dims[1:],
+                values.values.reshape(layout.shape + values.shape[1:])
+                * ureg.dimensionless,
+            )
 
     def add_parameter_key(
         self, parameter_key=None, parameter_attr=None, parameter_location=None
@@ -1349,7 +1402,9 @@ class PyroScan:
             with that run's own geometry before any time reduction, as
             ``tearing_parameter`` (one value per mode for TGLF/GFTM), and
             ``FieldLine.compute_linear_parity`` as ``apar_even_fraction``
-            (> 0.5 is tearing parity), and the same for phi as ``phi_even_fraction``
+            (> 0.5 is tearing parity), and the same for phi as ``phi_even_fraction``.
+            With ``netcdf_file``, a file saved without them has them computed
+            from its fields (:meth:`compute_tearing_parameter`).
             (> 0.5 is ballooning-like phi parity).
         tail_max_points (int, default None) – With ``time_mode="tail"``, keep
             only the last ``tail_max_points`` writes of the tail (all if None).
@@ -1391,6 +1446,8 @@ class PyroScan:
             gk_output._norms = self.base_pyro.norms
             gk_output.to(convention, convention.context)
             self.gk_output = gk_output
+            if load_tearing_parameter and "tearing_parameter" not in gk_output.data:
+                self.compute_tearing_parameter()
             return
 
         layout = self.output_layout()

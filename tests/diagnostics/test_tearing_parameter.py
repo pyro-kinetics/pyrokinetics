@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from pyrokinetics import Pyro, template_dir
+from pyrokinetics import Pyro, PyroHypercube, template_dir
 from pyrokinetics.diagnostics.field_line import FieldLine
-from pyrokinetics.pyroscan import PyroScan
+from pyrokinetics.pyroscan import PyroScan, PyroScanGKOutput
 
 
 def _em_gftm_run(dest, mix=0.0):
@@ -135,6 +135,56 @@ def test_pyroscan_tearing_parameter_matches_per_run(tmp_path):
     # Each run uses its own geometry
     per_run = [tearing.isel(kappa=i).dropna("ky", how="all").data.m for i in (0, 1)]
     assert not np.allclose(*per_run)
+
+
+@pytest.mark.parametrize("eigenfunctions_only", [False, True])
+@pytest.mark.parametrize("scan_class", [PyroScan, PyroHypercube])
+def test_tearing_parameter_of_reloaded_netcdf(
+    tmp_path, scan_class, eigenfunctions_only
+):
+    source = _em_gftm_run(tmp_path / "source", mix=0.5)
+    pyro = Pyro(gk_file=source / "input.gftm")
+    kappa = float(pyro.local_geometry.kappa)
+    parameters = {"kappa": [kappa, 2 * kappa]}
+    if scan_class is PyroScan:
+        scan = PyroScan(pyro, parameters, file_name="input.gftm")
+    else:
+        scan = PyroHypercube(
+            pyro,
+            parameter_dict=parameters,
+            sample_names=["a", "b"],
+            file_name="input.gftm",
+        )
+        scan.load_default_parameter_keys()
+    scan.write(base_directory=tmp_path / "scan")
+    for name in scan.pyro_dict:
+        for output in source.glob("out.gftm.*"):
+            shutil.copy(output, tmp_path / "scan" / name)
+    scan.load_gk_output(load_tearing_parameter=True)
+    expected = scan.gk_output.data
+
+    saved = expected.drop_vars(
+        ["tearing_parameter", "apar_even_fraction", "phi_even_fraction"]
+    )
+    if eigenfunctions_only:
+        saved = saved.drop_vars(["phi", "apar"])
+    PyroScanGKOutput(saved, norms=scan.base_pyro.norms).to_netcdf(tmp_path / "cube.nc")
+    shutil.rmtree(tmp_path / "scan" / list(scan.pyro_dict)[1])
+
+    # GS2 units: the output's ky no longer equals the scan's parameter values
+    reloaded = scan_class(
+        pyroscan_json=tmp_path / "scan" / "pyroscan.json", load_base_pyro=True
+    )
+    reloaded.load_gk_output(netcdf_file=tmp_path / "cube.nc", output_convention="gs2")
+    reloaded.compute_tearing_parameter()
+
+    for name in ("tearing_parameter", "apar_even_fraction", "phi_even_fraction"):
+        actual = reloaded.gk_output.data[name]
+        wanted = expected[name]
+        if eigenfunctions_only:  # TGLF/GFTM eigenfunctions have no ky dimension
+            wanted = wanted.max("ky")  # each run has its own ky, NaN elsewhere
+        assert actual.dims == wanted.dims
+        np.testing.assert_allclose(actual.data.m, wanted.data.m)
 
 
 def test_parity_of_synthetic_fields():
