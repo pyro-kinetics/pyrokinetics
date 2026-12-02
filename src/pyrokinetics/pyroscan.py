@@ -40,7 +40,12 @@ def _resolve_path(path: str | pathlib.Path, base: pathlib.Path) -> pathlib.Path:
 
 
 # ---- time handling ----
-VALID_TIME_MODES = ("last", "average", "trace")
+VALID_TIME_MODES = ("last", "average", "trace", "tail")
+
+# Dimensions whose grid belongs to the run (GS2's theta depends on the geometry,
+# a run's time on when it stopped): runs that disagree keep their own values,
+# stored as ``run_<dim>``, rather than being merged onto a union axis.
+PER_RUN_DIMS = ("theta", "time")
 
 
 def reduce_time(
@@ -56,6 +61,7 @@ def reduce_time(
         "last"      → take final time
         "average"   → average over tolerance_time_range
         "trace"     → preserve the full time series unchanged
+        "tail"      → keep every time point in tolerance_time_range, unreduced
     """
     if "time" not in da.dims:
         return da
@@ -63,13 +69,16 @@ def reduce_time(
     if time_mode == "last":
         return da.isel(time=-1).drop_vars("time", errors="ignore")
 
-    if time_mode == "average":
+    if time_mode in ("average", "tail"):
         if tolerance_time_range is None:
-            raise ValueError("tolerance_time_range required for time averaging")
+            raise ValueError(f"tolerance_time_range required for {time_mode=}")
 
         t = da["time"]
         t_max = float(t.max())
         t_min = t_max * tolerance_time_range
+
+        if time_mode == "tail":
+            return da.sel(time=slice(t_min, t_max))
 
         return (
             da.sel(time=slice(t_min, t_max))
@@ -190,11 +199,14 @@ def stack_runs(arrays, last):
     as they are. Otherwise each dimension with a coordinate becomes the sorted
     union of the runs' values (matched to a relative tolerance), and a run is
     NaN wherever it has no value; a dimension without a coordinate is padded
-    to the longest run.
+    to the longest run. A dimension in ``PER_RUN_DIMS`` is instead padded to
+    the longest run with no shared coordinate, and each run's own values are
+    returned, NaN-padded, in ``run_coords`` as ``run_<dim>``.
 
-    Returns ``(magnitudes, units, coords, shape)``: one array per run on the
-    common axes, their pint units (``None`` if unitless), and the coordinates
-    and shape of those axes, in the order of ``last.dims``.
+    Returns ``(magnitudes, units, coords, shape, run_coords)``: one array per
+    run on the common axes, their pint units (``None`` if unitless), the
+    coordinates and shape of those axes, in the order of ``last.dims``, and
+    ``{f"run_{dim}": (values per run, attrs)}`` for per-run dimensions.
     """
     dims = last.dims
     for a in arrays:
@@ -230,11 +242,18 @@ def stack_runs(arrays, last):
         for x in run_axes[dim]
     )
     if aligned:
-        return raw, units, dict(last.coords), last.shape
+        return raw, units, dict(last.coords), last.shape, {}
 
-    axes = {}
+    per_run = [dim for dim in coord_dims if dim in PER_RUN_DIMS]
+    axes, run_coords = {}, {}
     for i, dim in enumerate(dims):
-        if dim in coord_dims:
+        if dim in per_run:
+            axes[dim] = np.arange(max(r.shape[i] for r in raw))
+            values = np.full((len(raw), len(axes[dim])), np.nan)
+            for j, axis in enumerate(run_axes[dim]):
+                values[j, : len(axis)] = axis
+            run_coords[f"run_{dim}"] = (values, dict(last[dim].attrs))
+        elif dim in coord_dims:
             axes[dim] = _union_axis(run_axes[dim], tols[dim])
         else:
             axes[dim] = np.arange(max(r.shape[i] for r in raw))
@@ -247,7 +266,7 @@ def stack_runs(arrays, last):
         take = tuple(
             (
                 _positions(np.asarray(a[dim].values), axes[dim], tols[dim])
-                if dim in coord_dims
+                if dim in coord_dims and dim not in per_run
                 else np.arange(r.shape[i])
             )
             for i, dim in enumerate(dims)
@@ -255,7 +274,8 @@ def stack_runs(arrays, last):
         out[np.ix_(*take)] = r
         padded.append(out)
 
-    return padded, units, {dim: axes[dim] for dim in coord_dims}, shape
+    coords = {dim: axes[dim] for dim in coord_dims if dim not in per_run}
+    return padded, units, coords, shape, run_coords
 
 
 def integrate_over_valid_range(da, dim="theta"):
@@ -274,7 +294,8 @@ def integrate_over_valid_range(da, dim="theta"):
     filled = da.pint.interpolate_na(dim, method="linear")
     units = getattr(filled.data, "units", None)
     y = filled.copy(data=getattr(filled.data, "magnitude", filled.data))
-    x = y[dim]
+    # Runs that kept their own grid (see stack_runs) carry it as run_<dim>
+    x = y.coords.get(f"run_{dim}", y[dim])
 
     segments = 0.5 * (x.shift({dim: -1}) - x) * (y + y.shift({dim: -1}))
     integral = segments.sum(dim, skipna=True, min_count=1)
@@ -329,7 +350,7 @@ def add_quantity(
                 for a in arrays
             ]
 
-    raw, units, run_coords, run_shape = stack_runs(arrays, last)
+    raw, units, run_coords, run_shape, per_run_coords = stack_runs(arrays, last)
 
     shape = base_shape + run_shape
     stacked = np.stack(raw).reshape(shape)
@@ -350,6 +371,17 @@ def add_quantity(
 
     arr = arr.reset_coords(drop=True)
     ds[name] = arr
+    for coord, (values, attrs) in per_run_coords.items():
+        dim = coord.removeprefix("run_")
+        ds = ds.assign_coords(
+            {
+                coord: (
+                    tuple(scan_dims) + (dim,),
+                    values.reshape(base_shape + values.shape[-1:]),
+                    attrs,
+                )
+            }
+        )
 
     return ds
 
@@ -1276,6 +1308,16 @@ class PyroScan:
               (with squared units), not under the field names.
             * ``"last"``    – take the final time point.
             * ``"trace"``   – preserve the full time trace, no reduction.
+            * ``"tail"``    – keep every write over
+              ``[tolerance_time_range * t_max, t_max]`` unreduced: complex
+              fields and eigenfunctions, eigenvalue and flux traces. The raw
+              output of a linear run, at a fraction of the size of ``"trace"``.
+
+            Runs that disagree on their ``theta`` or ``time`` grid (GS2's theta
+            depends on the geometry; runs stop at different times) keep their
+            own: the dimension becomes an index, NaN-padded to the longest run,
+            and each run's values are stored as ``run_theta`` / ``run_time``
+            over the scan dimensions plus that index.
         netcdf_file: PathLike default None
             If supplied then load PyroScanGKOutput from existing netCDF
         load_fields (bool, default True) – Flag to load fields or not
@@ -1452,6 +1494,7 @@ class PyroScan:
                             value.copy(data=value.values * ureg.dimensionless),
                             kx_min=kx_min,
                             time_mode=time_mode,
+                            tolerance_time_range=tolerance_time_range,
                         )
 
                 for name in spec["scalars"]:

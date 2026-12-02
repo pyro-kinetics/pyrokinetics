@@ -45,19 +45,32 @@ class Extent:
     def _compute(power: xr.DataArray, fraction: float) -> xr.DataArray:
         if not isinstance(power, xr.DataArray):
             raise TypeError("power must be an xarray.DataArray")
-        if "theta" not in power.dims or "theta" not in power.coords:
-            raise ValueError("power must have a theta coordinate")
-        coordinate = power["theta"]
-        values = getattr(coordinate.data, "magnitude", coordinate.data)
-        if (
-            coordinate.dims != ("theta",)
-            or coordinate.size < 2
-            or not np.all(np.isfinite(values))
-            or not np.all(np.diff(values) > 0)
+        if "theta" not in power.dims:
+            raise ValueError("power must have a theta dimension")
+        # A scan whose runs keep their own theta grid stores it as run_theta,
+        # NaN-padded; otherwise theta is the shared 1D coordinate
+        if "run_theta" in power.coords:
+            coordinate = power["run_theta"]
+        elif "theta" in power.coords:
+            coordinate = power["theta"]
+        else:
+            raise ValueError("power must have a theta or run_theta coordinate")
+        theta_units = getattr(coordinate.data, "units", None)
+        theta_units = theta_units or coordinate.attrs.get("units")
+        if isinstance(theta_units, str):
+            from ..units import ureg
+
+            theta_units = ureg(theta_units).units
+        theta = coordinate.copy(
+            data=np.asarray(getattr(coordinate.data, "magnitude", coordinate.data))
+        ).reset_coords(drop=True)
+        values = theta.values
+        if theta.sizes["theta"] < 2 or not np.all(
+            np.nan_to_num(np.diff(values, axis=theta.get_axis_num("theta")), nan=1.0)
+            > 0
         ):
             raise ValueError(
-                "theta must be a finite, strictly increasing 1D coordinate "
-                "with at least two points"
+                "theta must be strictly increasing with at least two points"
             )
 
         if not isinstance(fraction, Real) or not np.isfinite(fraction):
@@ -65,22 +78,15 @@ class Extent:
         if not 0 < fraction < 1:
             raise ValueError("fraction must lie strictly between 0 and 1")
 
-        total_power = power.integrate("theta")
-        cdf = power.cumulative_integrate("theta") / total_power
-        cdf = cdf.copy(data=getattr(cdf.data, "magnitude", cdf.data))
-        theta_units = getattr(cdf.theta.data, "units", None)
-        theta = xr.DataArray(
-            getattr(cdf.theta.data, "magnitude", cdf.theta.data),
-            dims=cdf.theta.dims,
-            coords=cdf.theta.coords,
-        )
+        power = power.copy(data=getattr(power.data, "magnitude", power.data))
+        power = power.reset_coords(drop=True)
         tail = (1 - fraction) / 2
         bounds = xr.apply_ufunc(
-            np.interp,
-            xr.DataArray([tail, 1 - tail], dims="bound"),
-            cdf,
+            _bounds,
+            power,
             theta,
-            input_core_dims=[["bound"], ["theta"], ["theta"]],
+            kwargs={"quantiles": [tail, 1 - tail]},
+            input_core_dims=[["theta"], ["theta"]],
             output_core_dims=[["bound"]],
             vectorize=True,
         )
@@ -92,3 +98,15 @@ class Extent:
         result = xr.DataArray(width, attrs={"name": "extent"})
         bounds = xr.DataArray(bounds, attrs={"name": "extent"})
         return result, bounds
+
+
+def _bounds(power, theta, quantiles):
+    """theta at which the cumulative integral of power reaches each quantile."""
+    valid = np.isfinite(power) & np.isfinite(theta)
+    power, theta = power[valid], theta[valid]
+    if theta.size < 2:
+        return np.full(len(quantiles), np.nan)
+    cdf = np.concatenate(([0.0], np.cumsum(np.diff(theta) * (power[1:] + power[:-1]) / 2)))
+    if not cdf[-1] > 0:
+        return np.full(len(quantiles), np.nan)
+    return np.interp(quantiles, cdf / cdf[-1], theta)
