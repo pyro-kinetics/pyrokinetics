@@ -846,21 +846,35 @@ def test_stack_runs_on_one_grid_unchanged():
     assert not np.isnan(q.data.magnitude).any()
 
 
-def test_stack_runs_different_resolution_interleaves_in_order():
+def test_stack_runs_per_run_theta_keeps_each_grid():
+    """GS2 theta depends on geometry: no union axis, each run keeps its grid."""
     coarse = np.linspace(-np.pi, np.pi, 3)
     fine = np.linspace(-np.pi, np.pi, 5)
     q, arrays = _stack({"theta": coarse}, {"theta": fine})
 
-    # The merged axis is sorted, not the coarse grid with the fine appended
-    assert np.allclose(q["theta"].values, fine)
-    assert np.all(np.diff(q["theta"].values) > 0)
+    assert q.sizes["theta"] == 5
+    assert "theta" not in q.indexes
+    assert q["run_theta"].dims == ("kappa", "theta")
+    assert np.allclose(q["run_theta"].isel(kappa=0).values[:3], coarse)
+    assert np.isnan(q["run_theta"].isel(kappa=0).values[3:]).all()
+    assert np.allclose(q["run_theta"].isel(kappa=1).values, fine)
     assert q.data.units == units.meter
 
-    # Each run keeps its own values at its own points, NaN elsewhere
-    coarse_row = q.isel(kappa=0).data.magnitude
-    assert np.allclose(coarse_row[[0, 2, 4]], arrays[0].data.magnitude)
-    assert np.isnan(coarse_row[[1, 3]]).all()
+    assert np.allclose(q.isel(kappa=0).data.magnitude[:3], arrays[0].data.magnitude)
+    assert np.isnan(q.isel(kappa=0).data.magnitude[3:]).all()
     assert np.allclose(q.isel(kappa=1).data.magnitude, arrays[1].data.magnitude)
+
+
+def test_tail_keeps_complex_values_over_last_fraction():
+    import xarray as xr
+
+    from pyrokinetics.pyroscan import reduce_time
+
+    time = np.linspace(0.0, 10.0, 11)
+    da = xr.DataArray(np.exp(1j * time), dims="time", coords={"time": time})
+    tail = reduce_time(da, time_mode="tail", tolerance_time_range=0.8)
+    assert np.allclose(tail["time"].values, [8.0, 9.0, 10.0])
+    assert np.allclose(tail.values, np.exp(1j * tail["time"].values))
 
 
 def test_stack_runs_same_shape_different_values_are_aligned():
@@ -913,9 +927,6 @@ def test_integrate_over_valid_range():
     q = add_quantity(
         xr.Dataset(coords=scan_coords), "q", arrays, (len(grids),), scan_coords
     )["q"]
-
-    # Plain integration is NaN for every run that does not fill the merged axis
-    assert np.isnan(q.integrate("theta").isel(kappa=0).data.magnitude)
 
     integral = integrate_over_valid_range(q, "theta")
     for i, array in enumerate(arrays):

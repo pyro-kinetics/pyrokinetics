@@ -115,3 +115,46 @@ def test_extent_from_eigenfunctions_squared():
     output.data["eigenfunctions_squared"] = squared
     Extent(output)
     assert_allclose(output["extent"].data, expected)
+
+
+def test_pyroscan_tail_keeps_complex_eigenfunctions(tmp_path):
+    json_path = template_dir / "outputs" / "CGYRO_linear_scan"
+    pyro_scan = PyroScan(pyroscan_json=json_path / "pyroscan.json", load_base_pyro=True)
+    pyro_scan.load_gk_output(time_mode="tail")
+    output = pyro_scan.gk_output
+    assert "eigenfunctions_squared" not in output
+    assert np.iscomplexobj(output["eigenfunctions"].data.magnitude)
+    assert "time" in output["eigenfunctions"].dims
+    assert "time" in output["growth_rate"].dims
+
+    # One extent per write in the tail: its spread is the extent's uncertainty
+    Extent(output)
+    assert "time" in output["extent"].dims
+
+    output.to_netcdf(tmp_path / "pyroscan.nc")
+    reloaded = PyroScan(pyroscan_json=json_path / "pyroscan.json", load_base_pyro=True)
+    reloaded.load_gk_output(netcdf_file=tmp_path / "pyroscan.nc")
+    assert np.iscomplexobj(reloaded.gk_output["eigenfunctions"].data.magnitude)
+
+
+def test_extent_on_per_run_theta():
+    """Runs on different theta grids: each run's extent is its own."""
+    import xarray as xr
+
+    from pyrokinetics.pyroscan import add_quantity
+
+    grids = [np.linspace(-3, 3, 41), np.linspace(-6, 6, 201)]
+    arrays = [
+        xr.DataArray(np.exp(-(theta**2)), dims="theta", coords={"theta": theta})
+        for theta in grids
+    ]
+    scan_coords = {"kappa": np.arange(2.0)}
+    power = add_quantity(
+        xr.Dataset(coords=scan_coords), "p", arrays, (2,), scan_coords
+    )["p"]
+    assert "run_theta" in power.coords
+
+    extent, _ = Extent._compute(power, fraction=0.95)
+    for i, array in enumerate(arrays):
+        single, _ = Extent._compute(array, fraction=0.95)
+        assert np.isclose(extent.isel(kappa=i), single)
