@@ -876,6 +876,11 @@ def test_tail_keeps_complex_values_over_last_fraction():
     assert np.allclose(tail["time"].values, [8.0, 9.0, 10.0])
     assert np.allclose(tail.values, np.exp(1j * tail["time"].values))
 
+    last_two = reduce_time(
+        da, time_mode="tail", tolerance_time_range=0.8, tail_max_points=2
+    )
+    assert np.allclose(last_two["time"].values, [9.0, 10.0])
+
 
 def test_stack_runs_same_shape_different_values_are_aligned():
     """kx in a theta0 scan: same length, different values."""

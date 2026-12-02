@@ -53,6 +53,7 @@ def reduce_time(
     *,
     time_mode,
     tolerance_time_range=None,
+    tail_max_points=None,
 ):
     """
     Reduce a DataArray over time according to the chosen policy.
@@ -61,7 +62,8 @@ def reduce_time(
         "last"      → take final time
         "average"   → average over tolerance_time_range
         "trace"     → preserve the full time series unchanged
-        "tail"      → keep every time point in tolerance_time_range, unreduced
+        "tail"      → keep every time point in tolerance_time_range, unreduced,
+                      or only the last ``tail_max_points`` of them
     """
     if "time" not in da.dims:
         return da
@@ -78,7 +80,10 @@ def reduce_time(
         t_min = t_max * tolerance_time_range
 
         if time_mode == "tail":
-            return da.sel(time=slice(t_min, t_max))
+            tail = da.sel(time=slice(t_min, t_max))
+            if tail_max_points is not None:
+                tail = tail.isel(time=slice(-tail_max_points, None))
+            return tail
 
         return (
             da.sel(time=slice(t_min, t_max))
@@ -103,6 +108,7 @@ def select_kx_ky_time(
     sum_kx=False,
     time_mode,
     tolerance_time_range=None,
+    tail_max_points=None,
 ):
     if "kx" in da.dims:
         if sum_kx:
@@ -114,6 +120,7 @@ def select_kx_ky_time(
         da,
         time_mode=time_mode,
         tolerance_time_range=tolerance_time_range,
+        tail_max_points=tail_max_points,
     )
     if sum_ky and "ky" in da.dims:
         da = da.sum(dim="ky")
@@ -1281,6 +1288,7 @@ class PyroScan:
         sum_kx=False,
         drop_nan=False,
         load_tearing_parameter=False,
+        tail_max_points=None,
         **kwargs,
     ):
         """
@@ -1342,6 +1350,8 @@ class PyroScan:
             ``FieldLine.compute_linear_parity`` as ``apar_even_fraction``
             (> 0.5 is tearing parity), and the same for phi as ``phi_even_fraction``
             (> 0.5 is ballooning-like phi parity).
+        tail_max_points (int, default None) – With ``time_mode="tail"``, keep
+            only the last ``tail_max_points`` writes of the tail (all if None).
         **kwargs – Arguments to pass to the GKOutputReader.
         Returns
         -------
@@ -1495,6 +1505,7 @@ class PyroScan:
                             kx_min=kx_min,
                             time_mode=time_mode,
                             tolerance_time_range=tolerance_time_range,
+                            tail_max_points=tail_max_points,
                         )
 
                 for name in spec["scalars"]:
@@ -1504,6 +1515,7 @@ class PyroScan:
                             kx_min=kx_min,
                             time_mode=time_mode,
                             tolerance_time_range=tolerance_time_range,
+                            tail_max_points=tail_max_points,
                         )
 
                 for name in spec["fluxes"]:
@@ -1514,6 +1526,7 @@ class PyroScan:
                             sum_ky=sum_ky,
                             time_mode=time_mode,
                             tolerance_time_range=tolerance_time_range,
+                            tail_max_points=tail_max_points,
                         )
 
                 # Fields and eigenfunctions are reduced identically: kx and ky
@@ -1537,6 +1550,7 @@ class PyroScan:
                                 else time_mode
                             ),
                             tolerance_time_range=tolerance_time_range,
+                            tail_max_points=tail_max_points,
                         )
                 for name, value in run_buffers.items():
                     # copy: a reduced array can be a view of the run's full fields
