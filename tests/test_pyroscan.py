@@ -802,13 +802,19 @@ def test_pyroscan_linear_time_trace(tmp_path, template, file_name):
     for name in ("growth_rate", "mode_frequency", "heat", "phi", "eigenfunctions"):
         assert "time" in data[name].dims
 
-    # By default, linear fields and eigenfunctions are also |.|**2 averaged
+    # By default, linear eigenvalues are averaged but fields and eigenfunctions
+    # are the final time slice, complex and never squared
+    full = data
     scan.load_gk_output()
     data = scan.gk_output.data
-    for name in ("phi_squared", "apar_squared", "bpar_squared"):
+    for name in ("phi", "apar", "bpar", "eigenfunctions"):
         assert "time" not in data[name].dims
-    assert "eigenfunctions_squared" in data.data_vars
-    assert "eigenfunctions" not in data.data_vars
+        assert np.iscomplexobj(data[name].data.magnitude)
+        last = full[name].isel(time=-1).data.magnitude
+        assert np.allclose(data[name].data.magnitude, last, equal_nan=True)
+    assert not any(name.endswith("_squared") for name in data.data_vars)
+    for name in ("growth_rate", "growth_rate_tolerance", "mode_frequency_tolerance"):
+        assert "time" not in data[name].dims
 
 
 # ---------------------------------------------------------------------------
@@ -944,3 +950,23 @@ def test_integrate_over_valid_range():
     assert np.isnan(
         integrate_over_valid_range(empty, "theta").isel(kappa=0).data.magnitude
     )
+
+
+def test_run_field_restores_each_runs_grid():
+    """run_field gives one run back on its own theta, padding dropped."""
+    from pyrokinetics.pyroscan import PyroScanGKOutput
+
+    coarse = np.linspace(-np.pi, np.pi, 3)
+    fine = np.linspace(-np.pi, np.pi, 5)
+    q, arrays = _stack({"theta": coarse}, {"theta": fine})
+    output = PyroScanGKOutput(q.to_dataset())
+
+    for kappa, array in enumerate(arrays):
+        run = output.run_field("q", kappa=kappa)
+        assert run.dims == ("theta",)
+        assert "run_theta" not in run.coords
+        assert np.allclose(run["theta"].values, array["theta"].values)
+        assert np.allclose(run.data.magnitude, array.data.magnitude)
+
+    with pytest.raises(ValueError, match="single run"):
+        output.run_field("q")

@@ -53,7 +53,7 @@ def test_pyroscan_output():
     assert "theta" not in bounds.dims
     assert "field" in bounds.dims
     assert "phi" in bounds.field.values
-    theta_units = getattr(output["eigenfunctions_squared"].theta.data, "units", None)
+    theta_units = getattr(output["eigenfunctions"].theta.data, "units", None)
     if theta_units is not None:
         assert result.data.units == theta_units
         assert bounds.data.units == theta_units

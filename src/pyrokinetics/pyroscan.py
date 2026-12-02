@@ -1307,13 +1307,14 @@ class PyroScan:
             linear or nonlinear. One of:
 
             * ``"average"`` – mean over ``[tolerance_time_range * t_max, t_max]``.
-              Fields and eigenfunctions are complex, and their time mean is
-              meaningless (linear fields are normalised to their final
-              amplitude; the phase of a nonlinear Fourier coefficient keeps
-              moving), so for them ``|field|**2`` is averaged instead, taken
-              before any kx/ky sum. It is stored as ``phi_squared``,
-              ``apar_squared``, ``bpar_squared`` and ``eigenfunctions_squared``
-              (with squared units), not under the field names.
+              Linear runs: eigenvalues and fluxes are averaged; fields and
+              eigenfunctions are the FINAL time slice, complex and unsquared
+              (a converged eigenvalue means a converged eigenfunction, and a
+              time mean of a complex field is meaningless).
+              Nonlinear runs: the phase of a Fourier coefficient keeps
+              moving, so ``|field|**2`` is averaged instead, taken before any
+              kx/ky sum, and stored as ``phi_squared``, ``apar_squared``,
+              ``bpar_squared`` and ``eigenfunctions_squared`` (squared units).
             * ``"last"``    – take the final time point.
             * ``"trace"``   – preserve the full time trace, no reduction.
             * ``"tail"``    – keep every write over
@@ -1397,7 +1398,7 @@ class PyroScan:
         load_specs = {
             "linear": {
                 "scalars": ["growth_rate", "mode_frequency"],
-                "extras": ["growth_rate_tolerance"],
+                "extras": ["growth_rate_tolerance", "mode_frequency_tolerance"],
                 "fluxes": [],
                 # Eigenfunctions are selected exactly as the fields are
                 "fields": ["eigenfunctions"],
@@ -1475,6 +1476,15 @@ class PyroScan:
                             tolerance_time_range
                         ).sel(kx=kx_min)
                     )
+                if (
+                    "mode" not in pyro.gk_output.dims
+                    and "mode_frequency_tolerance" in spec["extras"]
+                ):
+                    run_buffers["mode_frequency_tolerance"] = (
+                        pyro.gk_output.get_growth_rate_tolerance(
+                            tolerance_time_range, quantity="mode_frequency"
+                        ).sel(kx=kx_min)
+                    )
 
                 if tearing and "apar" in pyro.gk_output:
                     # Needs apar's sign along theta, which "average" discards.
@@ -1534,21 +1544,24 @@ class PyroScan:
                 for name in spec["fields"]:
                     if name in pyro.gk_output:
                         field = pyro.gk_output[name]
-                        # A time mean of a complex field is meaningless, so
-                        # "average" averages |field|**2 instead
-                        if time_mode == "average" and "time" in field.dims:
+                        # Linear: the final eigenfunction, complex. Also when
+                        # fields were read only to derive the eigenvalues
+                        field_mode = (
+                            "last"
+                            if (regime == "linear" and time_mode == "average")
+                            or (eigenvalues_from_fields and not load_fields)
+                            else time_mode
+                        )
+                        # A time mean of a complex nonlinear field is
+                        # meaningless, so "average" averages |field|**2 instead
+                        if field_mode == "average" and "time" in field.dims:
                             field = abs(field) ** 2
                             squared.add(name)
                         run_buffers[name] = select_kx_ky_time(
                             field,
                             sum_ky=sum_ky,
                             sum_kx=sum_kx,
-                            # fields were read only to derive the eigenvalues: keep the final eigenfunction, not its history
-                            time_mode=(
-                                "last"
-                                if eigenvalues_from_fields and not load_fields
-                                else time_mode
-                            ),
+                            time_mode=field_mode,
                             tolerance_time_range=tolerance_time_range,
                             tail_max_points=tail_max_points,
                         )
@@ -1812,6 +1825,32 @@ class PyroScanGKOutput(DatasetWrapper):
         # Used by ``to_netcdf`` to strip run-specific unit suffixes before
         # serialisation. Optional — may be set later by ``PyroScan``.
         self._norms = norms
+
+    def run_field(self, name: str, **indexers) -> xr.DataArray:
+        """
+        ``name`` for one run, on that run's own grids.
+
+        Runs that kept their own ``theta``/``time`` grid (see ``stack_runs``)
+        are stored on an index padded to the longest run, with the real values
+        in ``run_theta``/``run_time``. Select one run with ``indexers`` (e.g.
+        ``sample=3``, or ``kappa=1.2``); its padding is dropped and its own
+        grid becomes the coordinate again, ready to plot against.
+        """
+        da = self[name].sel(**indexers)
+        for dim in PER_RUN_DIMS:
+            run_dim = f"run_{dim}"
+            if run_dim not in da.coords:
+                continue
+            values = da[run_dim]
+            if values.dims != (dim,):
+                raise ValueError(
+                    f"Select a single run: {run_dim} still has dims {values.dims}"
+                )
+            da = da.isel({dim: np.isfinite(values.values)})
+            da = da.assign_coords(
+                {dim: (dim, da[run_dim].values, da[run_dim].attrs)}
+            ).drop_vars(run_dim)
+        return da
 
     def to(self, norms: ConventionNormalisation, *contexts):
         """

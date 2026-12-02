@@ -666,11 +666,14 @@ class GKOutput(DatasetWrapper, ReadableFromFile):
             raise ValueError(f"GKOutput does not contain the moment '{name}'")
         return self.data_vars[name]
 
-    def get_growth_rate_tolerance(self, time_range: float = 0.8) -> float:
+    def get_growth_rate_tolerance(
+        self, time_range: float = 0.8, quantity: str = "growth_rate"
+    ) -> float:
         """
         Given a pyrokinetics output dataset with eigenvalues determined, calculate the
         growth rate tolerance. This is calculated starting at the time given by
-        time_range * max_time.
+        time_range * max_time. ``quantity="mode_frequency"`` gives the same RMS
+        relative deviation from the final value for the frequency.
         """
 
         if "growth_rate" not in self.data_vars:
@@ -696,7 +699,7 @@ class GKOutput(DatasetWrapper, ReadableFromFile):
             )
 
         # Calculate growth rate tolerance
-        growth_rate = self["growth_rate"]
+        growth_rate = self[quantity]
         final_growth_rate = growth_rate.isel(time=-1)
 
         difference = ((growth_rate - final_growth_rate) / final_growth_rate) ** 2
