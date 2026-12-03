@@ -1103,6 +1103,88 @@ class PyroScan:
             pyro.gk_output = gk_output
         return pyro
 
+    def stack_gk_outputs(self, netcdf_files, netcdf_file) -> None:
+        """
+        Write this scan's output by stacking the saved outputs of its parts,
+        reading no run: for a scan that was run one point of its outer axes at
+        a time, each part a scan of its own over the remaining (inner) axes.
+
+        ``netcdf_files`` maps the run-directory prefix of each point of the
+        outer axes (e.g. ``"FILTER_0.5/nbasis_0000/WIDTH_1"``) to the
+        ``pyroscan.nc`` of the part run there. Every point needs one part. Each
+        part must have this scan's inner axes and their coordinates, and its
+        ``run_name`` must be this scan's run names below the prefix. Nothing in
+        a part names its outer point, so the caller vouches for the mapping.
+        Their other axes (theta, mode, ...) must agree. The parts' data are
+        written unchanged to ``netcdf_file``, with the outer axes as new
+        dimensions, which is then loaded into ``self.gk_output`` as
+        ``load_gk_output(netcdf_file=...)`` would.
+        """
+        layout = self.output_layout()
+        n_outer = {len(key.split(self.parameter_separator)) for key in netcdf_files}
+        if len(n_outer) != 1:
+            raise ValueError("every key of netcdf_files needs the same outer axes")
+        n_outer = n_outer.pop()
+        outer, inner = layout.dims[:n_outer], layout.dims[n_outer:]
+        run_names = layout.coords["run_name"][1]
+        prefixes = [self.labels(axis) for axis in outer]
+        if set(netcdf_files) != {
+            self.parameter_separator.join(p) for p in product(*prefixes)
+        }:
+            raise ValueError(
+                f"netcdf_files needs one part per point of the outer axes {outer}"
+            )
+
+        parts = []
+        for index in np.ndindex(*(len(p) for p in prefixes)):
+            prefix = self.parameter_separator.join(
+                p[i] for p, i in zip(prefixes, index)
+            )
+            with xr.open_dataset(netcdf_files[prefix], auto_complex=True) as part:
+                part = part.load()
+            names = np.char.add(
+                prefix + self.parameter_separator, part.run_name.values.astype(str)
+            )
+            if part.run_name.dims != inner or not np.array_equal(
+                names, run_names[index]
+            ):
+                raise ValueError(
+                    f"{netcdf_files[prefix]} does not have the runs at {prefix}"
+                )
+            parts.append(part.drop_vars("run_name"))
+
+        # Raises unless the parts share every inner coordinate (q, ky, theta...)
+        for size in reversed([len(p) for p in prefixes][1:]):
+            parts = [parts[i : i + size] for i in range(0, len(parts), size)]
+        data = xr.combine_nested(
+            parts,
+            concat_dim=list(outer),
+            join="exact",
+            coords="minimal",
+            compat="equals",
+            combine_attrs="drop_conflicts",
+        )
+        new = {
+            name: (dims, values, {"units": f"{attrs['units']}"})
+            for name, (dims, values, attrs) in (
+                (k, v)
+                for k, v in layout.coords.items()
+                if isinstance(v, tuple) and len(v) == 3
+            )
+            if set(dims) <= set(outer)
+        }
+        new.update(
+            {
+                axis: np.arange(len(p))
+                for axis, p in zip(outer, prefixes)
+                if axis in self.joint_axes
+            }
+        )
+        new["run_name"] = (layout.dims, run_names)
+        data = data.transpose(*layout.dims, ...).assign_coords(new)
+        data.to_netcdf(netcdf_file, auto_complex=True)
+        self.load_gk_output(netcdf_file=netcdf_file)
+
     def compute_tearing_parameter(self) -> None:
         """
         Add ``tearing_parameter``, ``apar_even_fraction`` and (if there is phi)
