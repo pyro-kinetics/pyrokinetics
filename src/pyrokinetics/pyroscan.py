@@ -494,7 +494,8 @@ class PyroScan:
         self.parameter_map = {}
 
         # Need to intialise and pyro_dict pyroscan_json before base_directory
-        self.pyro_dict = {}
+        self._pyro_dict = {}
+        self._run_directories = []
         self.pyroscan_json = {}
         self.parameter_func = {}
         self.consistency_steps = []
@@ -643,7 +644,37 @@ class PyroScan:
         # Get len of values for each parameter
         self.value_size = [len(value) for value in self.parameter_dict.values()]
 
-        self.build_pyro_dict()
+        if pyroscan_json is None:
+            self.build_pyro_dict()
+        else:
+            # A saved scan: its run Pyros are built on first use, so a scan of
+            # 10^5+ runs can be loaded and its output read from netCDF without
+            # constructing one Pyro per run
+            if "sample" in self.joint_axes and not self.sample_names:
+                self.sample_names = self.labels("sample")
+                self.pyroscan_json["sample_names"] = self.sample_names
+            self._pyro_dict = None
+
+    @property
+    def pyro_dict(self):
+        """One Pyro per run, by run name (built on first use for a loaded scan)."""
+        if self._pyro_dict is None:
+            self.build_pyro_dict()
+        return self._pyro_dict
+
+    @pyro_dict.setter
+    def pyro_dict(self, value):
+        self._pyro_dict = value
+
+    @property
+    def run_directories(self):
+        if self._pyro_dict is None:
+            self.build_pyro_dict()
+        return self._run_directories
+
+    @run_directories.setter
+    def run_directories(self, value):
+        self._run_directories = value
 
     def build_pyro_dict(self):
         """
@@ -1424,6 +1455,7 @@ class PyroScan:
         drop_nan=False,
         load_tearing_parameter=False,
         tail_max_points=None,
+        chunks=None,
         **kwargs,
     ):
         """
@@ -1490,6 +1522,10 @@ class PyroScan:
             (> 0.5 is ballooning-like phi parity).
         tail_max_points (int, default None) – With ``time_mode="tail"``, keep
             only the last ``tail_max_points`` writes of the tail (all if None).
+        chunks (dict, default None) – With ``netcdf_file``, dask chunks passed to
+            ``xarray.open_dataset``: the output is read lazily, so a cube larger
+            than memory can be loaded and a slice of it computed, e.g.
+            ``chunks={"WIDTH": 1}``. None reads the whole file.
         **kwargs – Arguments to pass to the GKOutputReader.
         Returns
         -------
@@ -1524,7 +1560,7 @@ class PyroScan:
                     break
 
             convention = getattr(self.base_pyro.norms, output_convention)
-            gk_output = PyroScanGKOutput.from_netcdf(netcdf_file)
+            gk_output = PyroScanGKOutput.from_netcdf(netcdf_file, chunks=chunks)
             gk_output._norms = self.base_pyro.norms
             gk_output.to(convention, convention.context)
             self.gk_output = gk_output

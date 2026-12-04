@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from pyrokinetics import Pyro, template_dir
 from pyrokinetics.pyroscan import PyroScan
@@ -161,6 +162,7 @@ def test_pyroscan_netcdf_with_physical_units(nonlinear_tmp_path):
     shutil.unpack_archive(zip_path, scan_dir)
 
     ps = PyroScan(pyroscan_json=scan_dir / "pyroscan.json", load_base_pyro=True)
+    assert ps._pyro_dict is None  # a loaded scan builds its run Pyros on first use
     ps.load_gk_output()
 
     nc_path = scan_dir / "pyroscan_output.nc"
@@ -200,6 +202,13 @@ def test_pyroscan_netcdf_with_physical_units(nonlinear_tmp_path):
     assert "particle" in loaded.data_vars
     assert "heat" in loaded.data_vars
     assert "phi_squared" in loaded.data_vars
+
+    # chunks: the same output, read lazily (dask) until computed
+    fresh_ps.load_gk_output(netcdf_file=nc_path, chunks={"alte": 1})
+    lazy = fresh_ps.gk_output.data
+    assert type(lazy["heat"].data.magnitude).__name__ == "Array"  # dask
+    for name in ("particle", "heat", "phi_squared"):
+        xr.testing.assert_identical(lazy[name].compute(), loaded[name])
 
 
 @pytest.mark.parametrize(

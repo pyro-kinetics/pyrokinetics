@@ -207,6 +207,13 @@ class PyroQuantity(pint.UnitRegistry.Quantity):
             with self._REGISTRY.context(other.context, *contexts, **ctx_kwargs):
                 as_physical = self._convert_simulation_units(other)
                 value = as_physical.to(self._convert_base_units(other))
+                if hasattr(value.magnitude, "__dask_graph__"):
+                    # Lazy data is not read to look for NaNs: one of its unit
+                    # converts (or fails) the same way
+                    self._REGISTRY.Quantity(1.0, self.units).to(
+                        other, *contexts, **ctx_kwargs
+                    )
+                    return value
                 return self._replace_nan(value, other)
         else:
             unit_type = self._is_physical_or_simulation_unit()
@@ -240,7 +247,9 @@ class PyroUnitRegistry(pint.UnitRegistry):
     Quantity: TypeAlias = PyroQuantity
 
     def __init__(self):
-        super().__init__(force_ndarray=True)
+        # _like: numpy arrays as before, but a dask array stays lazy (np.asarray
+        # would compute it), so a netCDF opened with chunks is read only when used
+        super().__init__(force_ndarray_like=True)
 
         self._on_redefinition = "ignore"
 
