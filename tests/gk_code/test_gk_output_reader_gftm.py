@@ -1,6 +1,7 @@
 import shutil
 
 import numpy as np
+import pytest
 
 from pyrokinetics import Pyro, template_dir
 from pyrokinetics.local_geometry import MetricTerms
@@ -51,6 +52,18 @@ def test_gftm_bpar_is_sigma_times_kperp(tmp_path):
     # k_perp grows away from the outboard midplane through magnetic shear
     assert k_perp[np.argmax(np.abs(theta))] > k_perp[np.argmin(np.abs(theta))]
 
+    # Independent of MetricTerms.k_perp: at theta = 0 GFTM's sqrt(b0x) is qrat_geo
+    # = B / (B_unit |grad r|) (gftm_geometry.f90), with B in units of B_unit
+    metric = MetricTerms(geometry, ntheta=256)
+    i0 = np.argmin(np.abs(metric.regulartheta))
+    g_rr = metric.field_aligned_contravariant_metric("r", "r")[i0]
+    qrat = metric.B_magnitude.m[i0] / np.sqrt(g_rr.m)
+    j0 = np.argmin(np.abs(theta))
+    assert theta[j0] == 0.0
+    np.testing.assert_allclose(
+        bpar[j0] / phi[j0], pyro.gk_input.data["ky"] * qrat, rtol=5e-3
+    )  # reader metric: 4*NXGRID points
+
     # Eigenvalues are untouched by the field factor
     ref = Pyro(gk_file=template_dir / "outputs" / "GFTM_linear" / "input.gftm")
     ref.load_gk_output()
@@ -58,3 +71,11 @@ def test_gftm_bpar_is_sigma_times_kperp(tmp_path):
         data.growth_rate.pint.dequantify().values,
         ref.gk_output.data.growth_rate.pint.dequantify().values,
     )
+
+
+def test_gftm_bpar_without_bper_raises(tmp_path):
+    inp = _em_copy(tmp_path)
+    inp.write_text(inp.read_text().replace("USE_BPER = T", "USE_BPER = F"))
+    pyro = Pyro(gk_file=inp)
+    with pytest.raises(ValueError, match="USE_BPER = T"):
+        pyro.load_gk_output()

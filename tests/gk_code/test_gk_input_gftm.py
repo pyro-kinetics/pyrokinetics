@@ -196,3 +196,16 @@ def test_set_nxgrid_above_gftm_limit():
     gftm.set(local_geometry, local_species, numerics)
 
     assert gftm.data["nxgrid"] == 64
+
+
+@pytest.mark.parametrize("filename", ["input.gftm", "input.tglf"])
+def test_kx0_loc_is_ky_shat_theta0(filename, tmp_path):
+    gk_input = read_gk_input(template_dir / filename)
+    ky, shat = gk_input.data["ky"], gk_input.get_local_geometry().shat.m
+    gk_input.data["kx0_loc"] = ky * shat * 0.3
+    assert np.isclose(gk_input.get_numerics().theta0, 0.3)
+
+    numerics = gk_input.get_numerics()
+    numerics.theta0 = 0.7
+    gk_input.set(gk_input.get_local_geometry(), gk_input.get_local_species(), numerics)
+    assert np.isclose(gk_input.data["kx0_loc"], gk_input.data["ky"] * shat * 0.7)
