@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from pyrokinetics import Pyro, template_dir
+from pyrokinetics.local_geometry import MetricTerms
 from pyrokinetics.pyroscan import PyroScan
 from pyrokinetics.units import ureg as units
 
@@ -565,3 +566,20 @@ def test_parameter_func_not_applied_twice(tmp_path):
         val = pyro_obj.local_species.electron.inverse_lt
 
         assert np.isclose(val.magnitude, 2.0)
+
+
+def test_scan_value_keeps_run_units():
+    """A beta_prime in bref_B0 on a bref_Bunit geometry would give NaN metric terms"""
+    pyro = Pyro(gk_file=template_dir / "input.cgyro")
+    beta_prime = pyro.local_geometry.beta_prime
+    scan = PyroScan(
+        pyro, {"beta_prime": np.array([1.0]) * beta_prime.to(pyro.norms.pyrokinetics)}
+    )
+    scan.add_parameter_key("beta_prime", "local_geometry", ["beta_prime"])
+    scan.update_self_parameters()
+
+    run = next(iter(scan.pyro_dict.values()))
+    assert run.local_geometry.beta_prime.units == beta_prime.units
+    assert np.isclose(run.local_geometry.beta_prime.m, beta_prime.m)
+    metric = MetricTerms(run.local_geometry, ntheta=64)
+    assert np.isfinite(metric.dalpha_dr.m).all()

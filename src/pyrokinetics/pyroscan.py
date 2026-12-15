@@ -492,6 +492,13 @@ class PyroScan:
                 # Get attribute in Pyro storing the parameter
                 pyro_attr = getattr(pyro, attr_name)
 
+                # Keep the value in the units of the one it replaces: MetricTerms
+                # cannot convert between conventions, so e.g. a beta_prime in
+                # bref_B0 on a bref_Bunit geometry gives NaN
+                current = get_from_dict(pyro_attr, keys_to_param)
+                if isinstance(value, Quantity) and isinstance(current, Quantity):
+                    value = value.to(current.units, pyro.norms.context)
+
                 # Set the value given the Pyro attribute and location of parameter
                 set_in_dict(pyro_attr, keys_to_param, value)
 
