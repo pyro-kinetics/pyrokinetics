@@ -6,7 +6,6 @@ import numpy as np
 from cleverdict import CleverDict
 from scipy.integrate import trapezoid
 
-from ..constants import pi
 from ..file_utils import FileReader
 from ..local_geometry import (
     LocalGeometry,
@@ -518,7 +517,10 @@ class GKInputTGLF(GKInputFlat, FileReader, file_type="TGLF", reads=GKInput):
         )
 
         numerics_data["nky"] = self.data.get("nky", 1)
-        numerics_data["theta0"] = self.data.get("kx0_loc", 0.0) * 2 * pi
+        # KX0_LOC is a radial wavenumber, ky * shat * theta0 (see set_numerics)
+        kx0_loc = self.data.get("kx0_loc", 0.0)
+        ky_shat = self.data.get("ky", 0.3) * self.get_local_geometry().shat.m
+        numerics_data["theta0"] = kx0_loc / ky_shat if kx0_loc else 0.0
         numerics_data["ntheta"] = self.data.get("nxgrid", 16)
         numerics_data["nonlinear"] = self.is_nonlinear()
 
@@ -779,7 +781,10 @@ class GKInputTGLF(GKInputFlat, FileReader, file_type="TGLF", reads=GKInput):
         self.data["nky"] = numerics.nky
 
         self.data["nxgrid"] = min(numerics.ntheta, self.tglf_max_ntheta)
-        self.data["kx0_loc"] = numerics.theta0 / (2 * pi)
+        # The code takes kx0 = KX0_LOC / KY as its kx/ky offset (gftm_geometry.f90,
+        # tglf_geometry.f90), so KX0_LOC is the radial wavenumber ky * shat * theta0,
+        # as for GS2's akx
+        self.data["kx0_loc"] = self.data["ky"] * local_geometry.shat.m * numerics.theta0
 
         if not numerics.nonlinear:
             self.data["write_wavefunction_flag"] = 1

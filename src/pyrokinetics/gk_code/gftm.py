@@ -529,7 +529,10 @@ class GKInputGFTM(GKInput, FileReader, file_type="GFTM", reads=GKInput):
         )
 
         numerics_data["nky"] = self.data.get("nky", 1)
-        numerics_data["theta0"] = self.data.get("kx0_loc", 0.0) * 2 * pi
+        # KX0_LOC is a radial wavenumber, ky * shat * theta0 (see set_numerics)
+        kx0_loc = self.data.get("kx0_loc", 0.0)
+        ky_shat = self.data.get("ky", 0.3) * self.get_local_geometry().shat.m
+        numerics_data["theta0"] = kx0_loc / ky_shat if kx0_loc else 0.0
         numerics_data["ntheta"] = self.data.get("nxgrid", 16)
         numerics_data["nonlinear"] = self.is_nonlinear()
 
@@ -790,7 +793,10 @@ class GKInputGFTM(GKInput, FileReader, file_type="GFTM", reads=GKInput):
         self.data["nky"] = numerics.nky
 
         self.data["nxgrid"] = numerics.ntheta
-        self.data["kx0_loc"] = numerics.theta0 / (2 * pi)
+        # The code takes kx0 = KX0_LOC / KY as its kx/ky offset (gftm_geometry.f90,
+        # tglf_geometry.f90), so KX0_LOC is the radial wavenumber ky * shat * theta0,
+        # as for GS2's akx
+        self.data["kx0_loc"] = self.data["ky"] * local_geometry.shat.m * numerics.theta0
 
         if not numerics.nonlinear:
             self.data["write_wavefunction_flag"] = 1
@@ -1009,13 +1015,19 @@ class GKOutputReaderGFTM(FileReader, file_type="GFTM", reads=GKOutput):
             full_data = np.reshape(full_data, (ntheta, (nmode_data * 2 * nfield) + 1))
             theta = full_data[:, 0]
 
+            if gk_input.data.get("use_bpar") and not gk_input.data.get("use_bper"):
+                raise ValueError(
+                    "GFTM with USE_BPAR = T and USE_BPER = F writes B_par into the next "
+                    "mode's columns of out.gftm.wavefunction (write_wavefunction_out), "
+                    "so it cannot be read. Run with USE_BPER = T."
+                )
             mode = list(range(0, nmode))
             field = ["phi", "apar", "bpar"][:nfield]
             species = gk_input.get_local_species().names
 
             run = raw_data["run"].splitlines()
-            ky = _last_floats([line for line in run if "ky" in line][0], 1)[0]
-            ky /= bunit_over_b0
+            ky_gftm = _last_floats([line for line in run if "ky" in line][0], 1)[0]
+            ky = ky_gftm / bunit_over_b0
 
             local_geometry = gk_input.get_local_geometry()
             metric_ntheta = gk_input.data["nxgrid"]
@@ -1027,6 +1039,14 @@ class GKOutputReaderGFTM(FileReader, file_type="GFTM", reads=GKOutput):
                 metric_terms.Jacobian,
                 period=2 * np.pi,
             )
+
+            # local_geometry is in GFTM's B_unit units, so k_perp(ky=1) * KY is
+            # k_perp rho_unit (KY sqrt(b0x) in GFTM's notation)
+            nperiod = int(np.ceil((np.max(np.abs(theta)) / pi + 1) / 2))
+            theta_long, k_perp_long = metric_terms.k_perp(
+                ky=1.0, theta0=gk_input.get_numerics().theta0, nperiod=nperiod
+            )
+            k_perp = ky_gftm * np.interp(theta, theta_long, k_perp_long.m)
 
             # Store grid data as Dict
             return {
@@ -1041,6 +1061,7 @@ class GKOutputReaderGFTM(FileReader, file_type="GFTM", reads=GKOutput):
                 "time": [0.0],
                 "linear": gk_input.is_linear(),
                 "jacobian": Jacobian,
+                "k_perp": k_perp,
             }
         else:
             raw_grid = raw_data["ql_flux"].splitlines()[3].split(" ")
@@ -1249,6 +1270,12 @@ class GKOutputReaderGFTM(FileReader, file_type="GFTM", reads=GKOutput):
         eigenfunctions[:, :nmode_data, :] = (
             reshaped_data[:, :, :, 1] + 1j * reshaped_data[:, :, :, 0]
         )
+
+        # GFTM writes sigma = dB_par / (B_unit k_perp rho_unit), not dB_par / B_unit
+        # (gftm_eigensolver.f90). Convert before the joint normalisation below.
+        if "bpar" in coords["field"]:
+            ibpar = coords["field"].index("bpar")
+            eigenfunctions[:, :, ibpar] *= coords["k_perp"][:, np.newaxis]
 
         phase_amplitude = np.empty((ntheta, nmode, nfield), dtype="complex")
         for i_mode in range(nmode):

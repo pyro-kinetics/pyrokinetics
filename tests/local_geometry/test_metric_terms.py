@@ -213,3 +213,24 @@ def test_k_perp(tmp_path, nperiod):
 
     # check within 0.2%
     assert np.all(np.isclose(k_perp_gs2, k_perp_pyro, rtol=2e-3))
+
+
+@pytest.mark.parametrize("theta0", [0.5, -0.8])
+def test_k_perp_theta0_matches_gs2_convention(theta0):
+    """k_perp(theta0)^2 shifts as GS2's gds2 + 2 theta0 gds21 + theta0^2 gds22"""
+    from pyrokinetics.diagnostics import Diagnostics
+
+    pyro = Pyro(gk_file=template_dir / "input.gs2")
+    pyro.numerics.nperiod = 3
+    terms = Diagnostics(pyro).gs2_geometry_terms()
+    theta = terms["theta"].m
+    gds2 = [
+        np.asarray(getattr(terms[k], "m", terms[k])) for k in ("gds2", "gds21", "gds22")
+    ]
+    shifted = gds2[0] + 2 * theta0 * gds2[1] + theta0**2 * gds2[2]
+
+    metric = MetricTerms(pyro.local_geometry, ntheta=256)
+    th, k0 = metric.k_perp(ky=1.0, theta0=0.0, nperiod=3)
+    _, k = metric.k_perp(ky=1.0, theta0=theta0, nperiod=3)
+    ratio = np.interp(theta, th, (k / k0).m ** 2)
+    np.testing.assert_allclose(ratio, shifted / gds2[0], rtol=1e-2)

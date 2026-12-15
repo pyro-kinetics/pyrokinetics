@@ -843,13 +843,13 @@ class MetricTerms:  # CleverDict
         g_yy = np.tile(g_aa, 2 * nperiod - 1) * Cy**2
 
         # Actually kx / ky
-        kx = Cy * self.dqdr * (theta0 + m * 2.0 * np.pi)
+        kx = Cy * self.dqdr * (m * 2.0 * np.pi - theta0)
 
         k_perp2 = g_xx * kx**2 + 2.0 * g_xy * kx + g_yy
 
         # Append final point
         theta_final = 2 * np.pi * (m[-1]) + np.pi
-        kx_final = shat * (theta0 + theta_final - np.pi)
+        kx_final = shat * (theta_final - np.pi - theta0)
         g_xx_final = g_rr_final
         g_xy_final = g_ra_final * Cy
         g_yy_final = g_aa_final * Cy**2
