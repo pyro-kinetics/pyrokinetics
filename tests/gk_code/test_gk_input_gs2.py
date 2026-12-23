@@ -277,3 +277,45 @@ def test_drop_species(tmp_path):
         [key for key in pyro.gk_input.data.keys() if "species_parameters_" in key]
     )
     assert stored_species == n_species
+
+
+@pytest.mark.parametrize("grid", ["single", "box"])
+def test_gs2_n0_dropped_when_ky_set(tmp_path, grid):
+    # GS2 ignores aky (single) / y0 (box) when n0 > 0, so a written ky must drop n0
+    if grid == "single":
+        replacements = {
+            "kt_grids_single_parameters": {"n0": 40, "rhostar_single": 0.005}
+        }
+    else:
+        replacements = {
+            "kt_grids_knobs": {"grid_option": "box"},
+            "kt_grids_box_parameters": {
+                "ny": 12, "y0": 2, "nx": 8, "jtwist": 8,
+                "n0": 40, "rhostar_box": 0.005,
+            },
+        }
+    gs2 = modified_gs2_input(replacements)
+    geometry, species, numerics = (
+        gs2.get_local_geometry(), gs2.get_local_species(), gs2.get_numerics()
+    )
+    ky_n0 = numerics.ky
+    # n0 sets the physical ky, not aky (0.1414...) or 1/y0 (0.5)
+    assert not np.isclose(ky_n0.m, 0.14142135623730953)
+    assert not np.isclose(ky_n0.m, 0.5)
+
+    # Unchanged round trip keeps the same physical ky
+    gs2.set(geometry, species, numerics)
+    gs2.write(tmp_path / "same.in")
+    reread = GKInputGS2(tmp_path / "same.in")
+    namelist = f"kt_grids_{grid}_parameters"
+    assert "n0" not in reread.data[namelist]
+    assert np.isclose(reread.get_numerics().ky.m, ky_n0.m)
+
+    # A new ky is the one GS2 will run
+    numerics.ky = 2.5 * ky_n0
+    gs2.set(geometry, species, numerics)
+    gs2.write(tmp_path / "new.in")
+    reread = GKInputGS2(tmp_path / "new.in")
+    assert "n0" not in reread.data[namelist]
+    assert f"rhostar_{grid}" not in reread.data[namelist]
+    assert np.isclose(reread.get_numerics().ky.m, 2.5 * ky_n0.m)

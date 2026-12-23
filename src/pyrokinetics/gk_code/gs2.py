@@ -479,14 +479,15 @@ class GKInputGS2(GKInput, FileReader, file_type="GS2", reads=GKInput):
         # Set up ky grid
         if "ny" in keys:
             grid_data["nky"] = int((box["ny"] - 1) / 3 + 1)
-        elif "n0" in keys:
-            grid_data["nky"] = box["n0"]
-        elif "nky" in keys:
+        elif "naky" in keys:
             grid_data["nky"] = box["naky"]
         else:
             raise RuntimeError(f"ky grid details not found in {keys}")
 
-        if "y0" in keys:
+        if box.get("n0", -1) > 0 and box.get("rhostar_box", 0.0) > 0:
+            # GS2 overrides y0 with y0 = 1 / (n0 * rhostar_box * drhodpsi)
+            grid_data["ky"] = box["n0"] * box["rhostar_box"] * drho_dpsi
+        elif "y0" in keys:
             if box["y0"] < 0.0:
                 grid_data["ky"] = -box["y0"]
             else:
@@ -913,6 +914,9 @@ class GKInputGS2(GKInput, FileReader, file_type="GS2", reads=GKInput):
                 numerics.ky
                 * (1 * convention.bref / local_norm.gs2.bref).to_base_units()
             )
+            # GS2 ignores aky when n0 > 0 (ky = n0 * rhostar_single * drhodpsi)
+            self.data["kt_grids_single_parameters"].pop("n0", None)
+            self.data["kt_grids_single_parameters"].pop("rhostar_single", None)
             self.data["kt_grids_single_parameters"]["theta0"] = numerics.theta0
             self.data["theta_grid_parameters"]["nperiod"] = numerics.nperiod
         else:
@@ -932,6 +936,9 @@ class GKInputGS2(GKInput, FileReader, file_type="GS2", reads=GKInput):
                 -numerics.ky
                 * (1 * convention.bref / local_norm.gs2.bref).to_base_units()
             )
+            # GS2 ignores y0 when n0 > 0 (y0 = 1 / (n0 * rhostar_box * drhodpsi))
+            self.data["kt_grids_box_parameters"].pop("n0", None)
+            self.data["kt_grids_box_parameters"].pop("rhostar_box", None)
 
             # Currently forces NL sims to have nperiod = 1
             self.data["theta_grid_parameters"]["nperiod"] = 1
