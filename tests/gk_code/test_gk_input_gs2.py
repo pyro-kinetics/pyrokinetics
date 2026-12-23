@@ -290,13 +290,19 @@ def test_gs2_n0_dropped_when_ky_set(tmp_path, grid):
         replacements = {
             "kt_grids_knobs": {"grid_option": "box"},
             "kt_grids_box_parameters": {
-                "ny": 12, "y0": 2, "nx": 8, "jtwist": 8,
-                "n0": 40, "rhostar_box": 0.005,
+                "ny": 12,
+                "y0": 2,
+                "nx": 8,
+                "jtwist": 8,
+                "n0": 40,
+                "rhostar_box": 0.005,
             },
         }
     gs2 = modified_gs2_input(replacements)
     geometry, species, numerics = (
-        gs2.get_local_geometry(), gs2.get_local_species(), gs2.get_numerics()
+        gs2.get_local_geometry(),
+        gs2.get_local_species(),
+        gs2.get_numerics(),
     )
     ky_n0 = numerics.ky
     # n0 sets the physical ky, not aky (0.1414...) or 1/y0 (0.5)
