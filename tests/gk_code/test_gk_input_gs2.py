@@ -6,8 +6,13 @@ import f90nml
 import numpy as np
 import pytest
 
-from pyrokinetics import template_dir
-from pyrokinetics.gk_code import GKInputGS2
+from pyrokinetics import Pyro, template_dir
+from pyrokinetics.gk_code import (
+    GKInputCGYRO,
+    GKInputGS2,
+    GKInputTGLF,
+    GKOutputReaderGS2,
+)
 from pyrokinetics.local_geometry import LocalGeometryMiller
 from pyrokinetics.local_species import LocalSpecies
 from pyrokinetics.numerics import Numerics
@@ -325,3 +330,77 @@ def test_gs2_n0_dropped_when_ky_set(tmp_path, grid):
     assert "n0" not in reread.data[namelist]
     assert f"rhostar_{grid}" not in reread.data[namelist]
     assert np.isclose(reread.get_numerics().ky.m, 2.5 * ky_n0.m)
+
+
+R_GEO_GRIDS = {
+    "single": {},
+    "single_n0": {"kt_grids_single_parameters": {"n0": 40, "rhostar_single": 0.005}},
+    "box": {
+        "kt_grids_knobs": {"grid_option": "box"},
+        "kt_grids_box_parameters": {"ny": 12, "y0": 2, "nx": 8, "jtwist": 8},
+    },
+    "box_no_shear": {
+        "kt_grids_knobs": {"grid_option": "box"},
+        "kt_grids_box_parameters": {"ny": 12, "y0": 2, "nx": 8, "x0": 5.0},
+        "theta_grid_eik_knobs": {"s_hat_input": 0.0},
+        "theta_grid_parameters": {"shat": 0.0},
+    },
+}
+
+
+def gs2_file_with_r_geo(path, r_geo_over_rmaj, grid="single"):
+    """Bundled template (r_geo = rmaj = 3) with only r_geo and the ky grid changed"""
+    nml = modified_gs2_input(R_GEO_GRIDS[grid]).data
+    nml["theta_grid_parameters"]["r_geo"] = 3.0 * r_geo_over_rmaj
+    nml.write(path, force=True)
+    return path
+
+
+@pytest.mark.parametrize("grid", ["single", "box", "box_no_shear"])
+def test_gs2_wavenumbers_round_trip_when_r_geo_differs(tmp_path, grid):
+    base = gs2_file_with_r_geo(tmp_path / "base.in", 1.1, grid)
+    Pyro(gk_file=base).write_gk_file(tmp_path / "out.in", gk_code="GS2")
+    before, after = f90nml.read(base), f90nml.read(tmp_path / "out.in")
+
+    if grid == "single":
+        aky = [f["kt_grids_single_parameters"]["aky"] for f in (before, after)]
+        np.testing.assert_allclose(aky[1], aky[0])
+        return
+    # pyro writes y0 = -ky_min, GS2's other way to give 1 / y0
+    box_before, box_after = (f["kt_grids_box_parameters"] for f in (before, after))
+    np.testing.assert_allclose(-box_after["y0"], 1 / box_before["y0"])
+    if grid == "box_no_shear":
+        np.testing.assert_allclose(box_after["x0"], box_before["x0"])
+
+
+@pytest.mark.parametrize(
+    "gk_code, reader, key", [("TGLF", GKInputTGLF, "ky"), ("CGYRO", GKInputCGYRO, "KY")]
+)
+def test_gs2_aky_to_other_codes_independent_of_r_geo(tmp_path, gk_code, reader, key):
+    # aky = n (rhoref/Lref) drhodpsi: Bref cancels, so the same aky in the same
+    # equilibrium is the same mode wherever Bref is taken
+    ky = []
+    for ratio in (1.0, 1.1):
+        pyro = Pyro(gk_file=gs2_file_with_r_geo(tmp_path / "gs2.in", ratio))
+        pyro.write_gk_file(tmp_path / "out", gk_code=gk_code)
+        ky.append(reader(tmp_path / "out").data[key])
+    np.testing.assert_allclose(ky[1], ky[0])
+
+
+def test_gs2_n0_and_aky_agree_when_r_geo_differs(tmp_path):
+    # GS2 runs aky = n0 * rhostar_single * drhodpsi, with drhodpsi ~ Bref ~ 1/r_geo
+    aky = []
+    for ratio in (1.0, 1.1):
+        base = gs2_file_with_r_geo(tmp_path / "gs2.in", ratio, "single_n0")
+        Pyro(gk_file=base).write_gk_file(tmp_path / "out.in", gk_code="GS2")
+        out = f90nml.read(tmp_path / "out.in")
+        aky.append(out["kt_grids_single_parameters"]["aky"])
+    np.testing.assert_allclose(aky[1], aky[0] / 1.1)
+
+
+def test_gs2_output_ky_matches_input_when_r_geo_differs():
+    path = template_dir / "outputs" / "GS2_linear" / "gs2.out.nc"
+    raw_data, gk_input, _ = GKOutputReaderGS2._get_raw_data(path)
+    gk_input.data["theta_grid_parameters"]["r_geo"] *= 1.1
+    coords = GKOutputReaderGS2._get_coords(raw_data, gk_input, 1)
+    np.testing.assert_allclose(coords["ky"], gk_input.get_numerics().ky.m, rtol=1e-6)

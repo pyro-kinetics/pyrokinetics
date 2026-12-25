@@ -390,6 +390,14 @@ class GKInputGS2(GKInput, FileReader, file_type="GS2", reads=GKInput):
 
         return local_species
 
+    @property
+    def _b0_over_bref(self) -> float:
+        """B0 / Bref, where GS2's Bref is the toroidal field at R = r_geo"""
+        return (
+            self.data["theta_grid_parameters"]["r_geo"]
+            / self.data["theta_grid_parameters"]["rmaj"]
+        )
+
     def _read_single_grid(self, drho_dpsi):
 
         n0 = self.data["kt_grids_single_parameters"].get("n0", -1)
@@ -565,13 +573,17 @@ class GKInputGS2(GKInput, FileReader, file_type="GS2", reads=GKInput):
 
         local_geometry = self.get_local_geometry()
 
-        # Specifically ignore Rmaj/Rgeo so ky = n/Lref drho_pyro/dpsi_pyro [1 / rhoref]
+        # GS2's drhodpsi, with psi normalised to Bref = B(r_geo)
         drho_dpsi = (
             self.data["theta_grid_parameters"]["qinp"]
             / self.data["theta_grid_parameters"]["rhoc"]
             / local_geometry.bunit_over_b0
-        ).m
+        ).m / self._b0_over_bref
         numerics_data.update(self._read_grid(drho_dpsi))
+        # aky = n rhoref/Lref drhodpsi. pyro has ky = n/Lref drho_pyro/dpsi_pyro
+        # [1 / rhoref], with psi normalised to B0
+        numerics_data["ky"] = numerics_data["ky"] * self._b0_over_bref
+        numerics_data["kx"] = numerics_data["kx"] * self._b0_over_bref
 
         # Theta grid
         numerics_data["ntheta"] = self.data["theta_grid_parameters"]["ntheta"]
@@ -909,7 +921,7 @@ class GKInputGS2(GKInput, FileReader, file_type="GS2", reads=GKInput):
             if "kt_grids_single_parameters" not in self.data.keys():
                 self.data["kt_grids_single_parameters"] = {}
 
-            # Current have ky = n/Lref drho_pyro / dpsi_pyro which is missing potential units of Bref
+            # ky = n/Lref drho_pyro/dpsi_pyro has psi normalised to B0, GS2 uses Bref
             self.data["kt_grids_single_parameters"]["aky"] = (
                 numerics.ky
                 * (1 * convention.bref / local_norm.gs2.bref).to_base_units()
@@ -945,7 +957,12 @@ class GKInputGS2(GKInput, FileReader, file_type="GS2", reads=GKInput):
 
             shat = local_geometry.shat
             if abs(shat) < 1e-6:
-                self.data["kt_grids_box_parameters"]["x0"] = 2 * pi / numerics.kx
+                self.data["kt_grids_box_parameters"]["x0"] = (
+                    2
+                    * pi
+                    / numerics.kx
+                    / (1 * convention.bref / local_norm.gs2.bref).to_base_units()
+                )
             else:
                 if numerics.kx == 0:
                     self.data["kt_grids_box_parameters"]["jtwist"] = 1
@@ -1312,8 +1329,9 @@ class GKOutputReaderGS2(FileReader, file_type="GS2", reads=GKOutput):
 
         return {
             "time": time,
-            "kx": kx,
-            "ky": ky,
+            # As in GKInputGS2.get_numerics, psi is normalised to B0 in pyro's kx, ky
+            "kx": kx * gk_input._b0_over_bref,
+            "ky": ky * gk_input._b0_over_bref,
             "theta": theta,
             "energy": energy,
             "pitch": pitch,
