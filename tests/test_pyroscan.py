@@ -826,6 +826,29 @@ def test_pyroscan_linear_time_trace(tmp_path, template, file_name):
         assert "time" not in data[name].dims
 
 
+@pytest.mark.parametrize("n_bad", [1, 10])
+def test_overflowed_run_has_nan_growth_rate(tmp_path, n_bad):
+    """
+    Fields that become NaN, before or inside the averaging window, must give a
+    NaN growth rate: 0 reads as stable. The decaying run beside it is unaffected.
+    """
+    scan, _ = _electromagnetic_scan(tmp_path, "GS2_linear", "gs2.in")
+    decaying, overflowed = (tmp_path / name / "gs2.out.nc" for name in scan.pyro_dict)
+    with xr.open_dataset(decaying) as raw:
+        raw = raw.load()
+    raw["phi_t"] = raw["phi_t"] * np.exp(-2.0 * raw["t"])
+    raw.to_netcdf(decaying)
+    raw["phi_t"][-n_bad:] = np.nan
+    raw.to_netcdf(overflowed)
+
+    scan.load_gk_output()
+    data = scan.gk_output.data.squeeze()
+    for name in ("growth_rate", "mode_frequency", "growth_rate_tolerance"):
+        assert np.isfinite(data[name].isel(kappa=0).data.magnitude)
+        assert np.isnan(data[name].isel(kappa=1).data.magnitude)
+    assert data["growth_rate"].isel(kappa=0).data.magnitude < 0
+
+
 # ---------------------------------------------------------------------------
 # Stacking runs whose grids differ
 # ---------------------------------------------------------------------------

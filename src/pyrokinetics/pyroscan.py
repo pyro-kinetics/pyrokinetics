@@ -60,7 +60,8 @@ def reduce_time(
 
     time_mode:
         "last"      → take final time
-        "average"   → average over tolerance_time_range
+        "average"   → average over tolerance_time_range, NaN if any point in it
+                      is (e.g. the run overflowed)
         "trace"     → preserve the full time series unchanged
         "tail"      → keep every time point in tolerance_time_range, unreduced,
                       or only the last ``tail_max_points`` of them
@@ -87,7 +88,7 @@ def reduce_time(
 
         return (
             da.sel(time=slice(t_min, t_max))
-            .mean(dim="time")
+            .mean(dim="time", skipna=False)
             .drop_vars("time", errors="ignore")
         )
 

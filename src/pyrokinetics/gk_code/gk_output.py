@@ -736,9 +736,10 @@ class GKOutput(DatasetWrapper, ReadableFromFile):
 
         # Integrate over theta
         field_amplitude = trapezoid(square_fields, theta, axis=0) ** 0.5
-        # Differentiate with respect to time and avoid 0 in log
+        # Differentiate with respect to time and avoid 0 in log. A non-finite
+        # amplitude (overflowed run) must stay so: 0 would read as stable
         log_field_amplitude = np.where(
-            field_amplitude > 0, np.log(field_amplitude), 0.0
+            field_amplitude == 0, 0.0, np.log(field_amplitude)
         )
         growth_rate = np.gradient(log_field_amplitude, time, axis=-1)
 
