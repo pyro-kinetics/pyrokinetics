@@ -269,6 +269,7 @@ def mock_reader(monkeypatch, request):
                 "theta_grid_eik_knobs": {"equal_arc": True},
                 "theta_grid_parameters": {"nperiod": 2, "ntheta": 13},
             }
+            self._b0_over_bref = 1.0  # r_geo = rmaj
             # field data
             self.data["knobs"] = {}
             for field in fields:
