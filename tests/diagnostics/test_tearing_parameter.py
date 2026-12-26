@@ -168,6 +168,8 @@ def test_tearing_parameter_of_reloaded_netcdf(
     )
     if eigenfunctions_only:
         saved = saved.drop_vars(["phi", "apar"])
+    # A file of runs on different theta grids can hold them out of order
+    saved = saved.isel(theta=np.roll(np.arange(saved.sizes["theta"]), 7))
     PyroScanGKOutput(saved, norms=scan.base_pyro.norms).to_netcdf(tmp_path / "cube.nc")
     shutil.rmtree(tmp_path / "scan" / list(scan.pyro_dict)[1])
 
