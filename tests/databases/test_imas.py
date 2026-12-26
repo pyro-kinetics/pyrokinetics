@@ -102,7 +102,8 @@ def test_pyro_to_imas_roundtrip(tmp_path, input_path):
     old_gk_output = pyro.gk_output
     new_gk_output = new_pyro.gk_output
 
-    skip_vars = ["growth_rate_tolerance"]
+    # IMAS has nowhere to store gaussian_width (TGLF reader only)
+    skip_vars = ["growth_rate_tolerance", "gaussian_width"]
 
     for data_var in old_gk_output.data_vars:
         if data_var in skip_vars:
@@ -180,6 +181,8 @@ def test_pyro_to_imas_roundtrip_nonlinear(tmp_path, input_path):
     ]
 
     skip_data_var = ["growth_rate", "mode_frequency", "eigenvalues"]
+    # IMAS has no per-ky, per-mode quasilinear weights for a non_linear IDS
+    skip_data_var += ["particle_ql_weight", "heat_ql_weight", "momentum_ql_weight"]
 
     for data_var in old_gk_output.data_vars:
         if data_var in skip_data_var:
