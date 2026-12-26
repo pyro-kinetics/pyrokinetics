@@ -23,7 +23,9 @@ class FieldLine:
         apar = self.pyro.gk_output[field]
         if "time" in apar.dims:
             apar = apar.isel(time=-1)
-        apar = apar.pint.dequantify()
+        # Not always stored in theta order, e.g. runs on different theta grids
+        # that were padded to their union
+        apar = apar.pint.dequantify().sortby("theta")
 
         theta = apar.theta.values
 
